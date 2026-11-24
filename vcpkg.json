@@ -5,17 +5,11 @@
   "homepage": "",
   "license": "MIT",
   "dependencies": [
-    "boost-stl-interfaces",
     "clib-util",
-    "rsm-binary-io",
-    "spdlog",
-    "xbyak"
+    "directxtk",
+    "rapidcsv",
+    "simpleini",
+    "spdlog"
   ],
-  "builtin-baseline": "f4ea42fa5c2b993cf2b75725331616999e2e34d1",
-  "overrides": [
-    {
-      "name": "xbyak",
-      "version": "7.23.1"
-    }
-  ]
+  "builtin-baseline": "ee12231b20c95013c6638d845d04c91559a1d1ff"
 }
