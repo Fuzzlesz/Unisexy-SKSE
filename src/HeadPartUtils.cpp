@@ -21,7 +21,7 @@ namespace HeadPartUtils
 
 		// Reserve space to avoid reallocation
 		std::string result;
-		result.reserve(strlen(editorID) + 8);  // "_Unisexy" is 8 chars
+		result.reserve(std::char_traits<char>::length(editorID) + 8);  // "_Unisexy" is 8 chars
 		result = editorID;
 		result += "_Unisexy";
 		return result;
@@ -61,9 +61,10 @@ namespace HeadPartUtils
 		newHeadPart->validRaces = a_sourcePart->validRaces;
 		newHeadPart->model = a_sourcePart->model;
 
-		// Copy morph data - use memcpy for better performance
-		std::memcpy(newHeadPart->morphs, a_sourcePart->morphs,
-			sizeof(a_sourcePart->morphs[0]) * RE::BGSHeadPart::MorphIndices::kTotal);
+		// Copy the TRI paths as managed strings. The model objects carry their own engine state.
+		for (std::size_t i = 0; i < std::size(newHeadPart->morphs); ++i) {
+			newHeadPart->morphs[i].model = a_sourcePart->morphs[i].model;
+		}
 
 		// Apply gender flag changes
 		using Flag = RE::BGSHeadPart::Flag;
@@ -183,7 +184,7 @@ namespace HeadPartUtils
 			const char* extraEditorID = extraPart->GetFormEditorID();
 			std::string newEditorID;
 			if (extraEditorID) {
-				newEditorID.reserve(strlen(extraEditorID) + 8);
+				newEditorID.reserve(std::char_traits<char>::length(extraEditorID) + 8);
 				newEditorID = extraEditorID;
 				newEditorID += "_Unisexy";
 			} else {

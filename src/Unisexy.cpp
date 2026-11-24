@@ -41,10 +41,19 @@ void Unisexy::DoSexyStuff()
 		RE::BGSHeadPart::HeadPartType::kEyebrows,
 	};
 
+	// Registering a clone can grow the handler's array. Keep the original order in a separate list
+	// so adding parts cannot invalidate the walk or change which clone gets an ID first.
+	std::vector<RE::BGSHeadPart*> originalParts;
+	const auto& headParts = dataHandler.GetFormArray<RE::BGSHeadPart>();
+	originalParts.reserve(headParts.size());
+	for (auto* headPart : headParts) {
+		originalParts.push_back(headPart);
+	}
+
 	// Build set of existing EditorIDs to prevent duplicates
 	std::set<std::string> existingEditorIDs;
 	std::unordered_map<std::string, RE::BGSHeadPart*> editorIDToForm;
-	for (const auto& existingHeadPart : dataHandler.GetFormArray<RE::BGSHeadPart>()) {
+	for (const auto& existingHeadPart : originalParts) {
 		if (existingHeadPart && existingHeadPart->GetFormEditorID()) {
 			existingEditorIDs.insert(existingHeadPart->GetFormEditorID());
 			editorIDToForm[existingHeadPart->GetFormEditorID()] = existingHeadPart;
@@ -54,8 +63,8 @@ void Unisexy::DoSexyStuff()
 	// Cache verbose logging setting
 	const bool verboseLogging = settings.IsVerboseLogging();
 
-	// Process each head part in the data handler
-	for (const auto& headPart : dataHandler.GetFormArray<RE::BGSHeadPart>()) {
+	// Process the original records. New clones are registered as they are made.
+	for (const auto& headPart : originalParts) {
 		if (!headPart) {
 			continue;
 		}

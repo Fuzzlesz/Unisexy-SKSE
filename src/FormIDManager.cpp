@@ -89,8 +89,8 @@ bool FormIDManager::AssignFormID(RE::TESForm* form, const RE::TESFile* targetFil
 		// Check for conflicts within the target plugin
 		bool isAvailable = assignedIDs.find(newFormID) == assignedIDs.end();
 		if (isAvailable) {
-			// Verify with data handler for existing forms in the target plugin
-			auto* existingForm = RE::TESDataHandler::GetSingleton()->LookupForm(newFormID, targetFile->GetFilename());
+			// The candidate already includes the load-order index. Check that exact ID in the global form table.
+			auto* existingForm = RE::TESForm::LookupByID(newFormID);
 			if (!existingForm) {
 				form->SetFormID(newFormID, false);
 				assignedIDs.insert(newFormID);
@@ -141,7 +141,7 @@ bool FormIDManager::AssignFormID(RE::TESForm* form, const RE::TESFile* targetFil
 		}
 
 		if (newFormID != 0 && assignedIDs.find(newFormID) == assignedIDs.end()) {
-			auto* existingForm = RE::TESDataHandler::GetSingleton()->LookupForm(newFormID, targetFile->GetFilename());
+			auto* existingForm = RE::TESForm::LookupByID(newFormID);
 			if (!existingForm) {
 				form->SetFormID(newFormID, false);
 				assignedIDs.insert(newFormID);
