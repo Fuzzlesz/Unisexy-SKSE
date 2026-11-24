@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 set(NAME "Unisexy" CACHE STRING "")
-set(VERSION 2.1.0 CACHE STRING "")
+set(VERSION 3.0.0)
 
 option(COPY_BUILD "Copy the build output to the Skyrim Data directory." OFF)
 set(SkyrimPath "" CACHE PATH "Skyrim Data directory for post-build copying")
