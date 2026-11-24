@@ -4,6 +4,16 @@
 namespace
 {
 	constexpr bool INI_DEBUG_LOGGING = false;
+
+	using HeadPartType = RE::BGSHeadPart::HeadPartType;
+	constexpr char SHOW_ONLY_SECTION[] = "ShowOnlyUnisexy";
+	constexpr std::pair<HeadPartType, const char*> SHOW_ONLY_KEYS[] = {
+		{ HeadPartType::kHair, "ShowOnlyUnisexyHair" },
+		{ HeadPartType::kEyes, "ShowOnlyUnisexyEyes" },
+		{ HeadPartType::kScar, "ShowOnlyUnisexyScars" },
+		{ HeadPartType::kEyebrows, "ShowOnlyUnisexyBrows" },
+		{ HeadPartType::kFacialHair, "ShowOnlyUnisexyFacialHair" },
+	};
 }
 
 void Settings::Load()
@@ -23,6 +33,7 @@ void Settings::Load()
 	_enabledTypes[RE::BGSHeadPart::HeadPartType::kEyes] = { false, false };
 	_enabledTypes[RE::BGSHeadPart::HeadPartType::kEyebrows] = { false, false };
 	_enabledTypes[RE::BGSHeadPart::HeadPartType::kFacialHair] = { false, false };
+	_showOnlyUnisexyTypes.clear();
 	_verboseLogging = false;
 	_showOnlyUnisexy = false;
 
@@ -235,6 +246,16 @@ void Settings::Load()
 			}
 		}
 
+		for (const auto& [type, key] : SHOW_ONLY_KEYS) {
+			if (!ini.KeyExists(SHOW_ONLY_SECTION, key)) {
+				needsUpdate = true;
+			}
+			_showOnlyUnisexyTypes[type] = ini.GetBoolValue(SHOW_ONLY_SECTION, key, false);
+			if constexpr (INI_DEBUG_LOGGING) {
+				logger::info("  Loaded {}={}", key, _showOnlyUnisexyTypes.at(type));
+			}
+		}
+
 		if constexpr (INI_DEBUG_LOGGING) {
 			logger::info("Final loaded settings:");
 			logger::info("  Hair: Male={}, Female={}",
@@ -270,8 +291,6 @@ void Settings::Load()
 
 void Settings::SaveConfigFile(CSimpleIniA& ini, const std::string& iniPath)
 {
-	ini.Reset();
-
 	// Add header comments to explain the configuration
 	ini.SetValue("", nullptr, nullptr,
 		"; Unisexy.ini - Configuration for Unisexy SKSE mod\n"
@@ -281,7 +300,7 @@ void Settings::SaveConfigFile(CSimpleIniA& ini, const std::string& iniPath)
 	// HeadPartTypes section - organize by conversion direction
 	ini.SetValue("HeadPartTypes", "HairMale",
 		_enabledTypes[RE::BGSHeadPart::HeadPartType::kHair].maleEnabled ? "true" : "false",
-		"\n; Enable converting female parts to male versions");
+		"; Enable converting female parts to male versions");
 	ini.SetValue("HeadPartTypes", "ScarsMale",
 		_enabledTypes[RE::BGSHeadPart::HeadPartType::kScar].maleEnabled ? "true" : "false");
 	ini.SetValue("HeadPartTypes", "EyesMale",
@@ -293,7 +312,7 @@ void Settings::SaveConfigFile(CSimpleIniA& ini, const std::string& iniPath)
 
 	ini.SetValue("HeadPartTypes", "HairFemale",
 		_enabledTypes[RE::BGSHeadPart::HeadPartType::kHair].femaleEnabled ? "true" : "false",
-		"\n; Enable converting male parts to female versions");
+		"; Enable converting male parts to female versions");
 	ini.SetValue("HeadPartTypes", "ScarsFemale",
 		_enabledTypes[RE::BGSHeadPart::HeadPartType::kScar].femaleEnabled ? "true" : "false");
 	ini.SetValue("HeadPartTypes", "EyesFemale",
@@ -305,9 +324,16 @@ void Settings::SaveConfigFile(CSimpleIniA& ini, const std::string& iniPath)
 
 	// Debug section
 	ini.SetValue("Debug", "VerboseLogging", _verboseLogging ? "true" : "false",
-		"\n; Enable detailed logging for debugging");
+		"; Enable detailed logging for debugging");
 	ini.SetValue("Debug", "ShowOnlyUnisexy", _showOnlyUnisexy ? "true" : "false",
-		"\n; Hide vanilla head parts, showing only Unisexy-created versions");
+		"; Hide vanilla head parts, showing only Unisexy-created versions");
+
+	// Save each category's own value so toggling the global setting is reversible.
+	for (const auto& [type, key] : SHOW_ONLY_KEYS) {
+		const auto it = _showOnlyUnisexyTypes.find(type);
+		const bool enabled = it != _showOnlyUnisexyTypes.end() && it->second;
+		ini.SetValue(SHOW_ONLY_SECTION, key, enabled ? "true" : "false");
+	}
 
 	// Clean up legacy keys that might still exist
 	ini.Delete("HeadPartTypes", "Hair");
@@ -344,6 +370,12 @@ bool Settings::IsVerboseLogging() const
 bool Settings::IsShowOnlyUnisexy() const
 {
 	return _showOnlyUnisexy;
+}
+
+bool Settings::IsShowOnlyUnisexy(RE::BGSHeadPart::HeadPartType a_type) const
+{
+	const auto it = _showOnlyUnisexyTypes.find(a_type);
+	return _showOnlyUnisexy || (it != _showOnlyUnisexyTypes.end() && it->second);
 }
 
 std::string Settings::GetHeadPartTypeName(RE::BGSHeadPart::HeadPartType type)

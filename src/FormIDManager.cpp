@@ -51,7 +51,8 @@ bool FormIDManager::AssignFormID(RE::TESForm* form, const RE::TESFile* targetFil
 	auto& assignedIDs = assignedFormIDs_[targetFile];
 
 	// Generate initial FormID based on EditorID
-	std::uint32_t counter = GenerateBaseFormID(editorID, isLight);
+	const auto startCounter = GenerateBaseFormID(editorID, isLight);
+	std::uint32_t counter = startCounter;
 	if (verboseLogging) {
 		logger::info("Generated FormID counter {:04X} for '{}'", counter, editorID);
 	}
@@ -61,17 +62,7 @@ bool FormIDManager::AssignFormID(RE::TESForm* form, const RE::TESFile* targetFil
 	outConflictFormID = 0;  // Initialize output conflict FormID
 
 	// Attempt to assign a unique FormID
-	while (attemptCount < MAX_FORMID_ATTEMPTS) {
-		// Ensure FormID is within valid range
-		if (counter < FORMID_MIN) {
-			if (isLight) {
-				logger::error("Exhausted ESL FormID range for plugin: {}", targetFile->GetFilename());
-			} else {
-				logger::error("Exhausted ESP/ESM FormID range for plugin: {}", targetFile->GetFilename());
-			}
-			return false;
-		}
-
+	while (attemptCount < MAX_FORMID_ATTEMPTS && counter >= FORMID_MIN) {
 		// Construct FormID based on plugin type
 		if (isLight) {
 			newFormID = ESL_FLAG |
@@ -129,7 +120,7 @@ bool FormIDManager::AssignFormID(RE::TESForm* form, const RE::TESFile* targetFil
 
 	// Hash retries exhausted — continue decrementing from where counter stopped
 	// Stays near the hash-derived region rather than jumping to an unrelated address
-	if (verboseLogging) {
+	if (verboseLogging && counter >= FORMID_MIN) {
 		logger::warn("Hash-derived attempts exhausted for '{}', continuing decrement from {:04X}", editorID, counter);
 	}
 	while (counter >= FORMID_MIN) {
@@ -158,7 +149,28 @@ bool FormIDManager::AssignFormID(RE::TESForm* form, const RE::TESFile* targetFil
 		counter--;
 	}
 
-	logger::error("Failed to assign FormID for '{}' in plugin '{}' — no available FormIDs remain",
-		editorID, targetFile->GetFilename());
+	// The downward scan reached the minimum. Try the IDs above the original candidate.
+	const auto maxFormID = isLight ? ESL_HIGH_START : ESP_HIGH_START;
+	const auto pluginPrefix = isLight
+		? ESL_FLAG | (static_cast<std::uint32_t>(targetFile->smallFileCompileIndex) << ESL_INDEX_SHIFT)
+		: static_cast<std::uint32_t>(targetFile->compileIndex) << ESP_INDEX_SHIFT;
+
+	for (auto upCounter = startCounter + 1; upCounter <= maxFormID; ++upCounter) {
+		newFormID = pluginPrefix | upCounter;
+		if (assignedIDs.contains(newFormID) || RE::TESForm::LookupByID(newFormID)) {
+			continue;
+		}
+
+		form->SetFormID(newFormID, false);
+		assignedIDs.insert(newFormID);
+		if (verboseLogging) {
+			logger::info("Assigned FormID {:08X} to '{}' in plugin '{}' (upward fallback)",
+				newFormID, editorID, targetFile->GetFilename());
+		}
+		return true;
+	}
+
+	logger::error("Failed to assign FormID for '{}' in plugin '{}' — no available FormIDs remain in range [{:04X}..{:04X}]",
+		editorID, targetFile->GetFilename(), FORMID_MIN, maxFormID);
 	return false;
 }

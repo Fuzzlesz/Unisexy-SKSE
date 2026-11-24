@@ -4,6 +4,36 @@
 #include "PCH.h"
 #include "Settings.h"
 
+namespace
+{
+	using HeadPartType = RE::BGSHeadPart::HeadPartType;
+
+	HeadPartType SettingsTypeFor(const RE::BGSHeadPart& a_part)
+	{
+		const auto type = static_cast<HeadPartType>(a_part.type.get());
+		const auto rawType = static_cast<std::uint32_t>(type);
+		if (rawType < 171 || rawType > 193) {
+			return type;
+		}
+
+		const auto* file = a_part.GetFile();
+		if (!file) {
+			return type;
+		}
+
+		std::string name{ file->GetFilename() };
+		std::ranges::transform(name, name.begin(), [](unsigned char a_char) {
+			return static_cast<char>(std::tolower(a_char));
+		});
+		if (name.find("completevanillaeyeoverhaul") != std::string::npos ||
+		    name.find("cveo") != std::string::npos) {
+			// Use eye settings for CVEO sliders while keeping the record's original type.
+			return HeadPartType::kEyes;
+		}
+		return type;
+	}
+}
+
 void Unisexy::DoSexyStuff()
 {
 	logger::info("Starting Unisexy head part processing...");
@@ -70,7 +100,7 @@ void Unisexy::DoSexyStuff()
 		}
 		processedCount++;
 
-		const auto headPartType = static_cast<RE::BGSHeadPart::HeadPartType>(headPart->type.get());
+		const auto headPartType = SettingsTypeFor(*headPart);
 
 		// Skip non-playable head parts
 		if (!headPart->flags.all(RE::BGSHeadPart::Flag::kPlayable)) {
@@ -207,8 +237,8 @@ void Unisexy::DoSexyStuff()
 				headPart->formID);
 		}
 
-		// Disable original head part if configured to show only Unisexy versions
-		if (settings.IsShowOnlyUnisexy()) {
+		// Hide the original after its replacement has been registered.
+		if (settings.IsShowOnlyUnisexy(headPartType)) {
 			headPart->flags.reset(Flag::kPlayable);
 			disabledOriginalCount++;
 			if (verboseLogging) {
