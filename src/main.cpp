@@ -1,18 +1,16 @@
-#include "PCH.h"
-#include "Settings.h"
-#include "Unisexy.h"
+#include "FUCK_Register.h"
 
 void OnInit(SKSE::MessagingInterface::Message* a_msg)
 {
-	switch (a_msg->type) {
-	case SKSE::MessagingInterface::kPostLoad:
-		Settings::GetSingleton()->Load();
-		break;
-	case SKSE::MessagingInterface::kDataLoaded:
-		Unisexy::GetSingleton()->DoSexyStuff();
-		break;
-	default:
-		break;
+	if (a_msg->type != SKSE::MessagingInterface::kDataLoaded) {
+		return;
+	}
+
+	if (FUCK::Connect("Unisexy")) {
+		FUCK_Register::Install();
+	} else {
+		logger::info("FUCK API unavailable. Using the default hair conversions.");
+		Unisexy::GetSingleton()->DoSexyStuff(false);
 	}
 }
 
@@ -30,19 +28,13 @@ SKSE_EXPORT constinit auto SKSEPlugin_Version = []() {
 SKSE_PLUGIN_QUERY(const SKSE::QueryInterface* a_skse, SKSE::PluginInfo* a_info)
 {
 	a_info->infoVersion = SKSE::PluginInfo::kVersion;
-	a_info->name = "Unisexy";
-	a_info->version = Version::MAJOR;
+	a_info->name        = "Unisexy";
+	a_info->version     = Version::MAJOR;
 
 	if (a_skse->IsEditor()) {
 		logger::critical("Loaded in editor, marking as incompatible"sv);
 		return false;
 	}
-
-	if (a_skse->RuntimeVersion() < REL::Version{ 1, 5, 97, 0 }) {
-		logger::critical("Unsupported runtime version {}", a_skse->RuntimeVersion().string());
-		return false;
-	}
-
 	return true;
 }
 

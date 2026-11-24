@@ -57,6 +57,7 @@ add_subdirectory(extern/CommonLibSSE CommonLibSSE)
 
 # ---- Dependencies ----
 
+find_package(imgui CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_path(CLIB_UTIL_INCLUDE_DIRS "ClibUtil/utils.hpp" REQUIRED)
 find_path(SIMPLEINI_INCLUDE_DIRS "SimpleIni.h" REQUIRED)
@@ -119,6 +120,7 @@ target_link_libraries(
 	${PROJECT_NAME}
 	PRIVATE
 		CommonLibSSE::CommonLibSSE
+		imgui::imgui
 		spdlog::spdlog
 )
 

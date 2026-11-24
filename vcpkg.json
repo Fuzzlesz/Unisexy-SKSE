@@ -1,12 +1,9 @@
 {
   "name": "unisexy",
-  "version-string": "2.1.0",
-  "description": "",
-  "homepage": "",
-  "license": "MIT",
   "dependencies": [
     "clib-util",
     "directxtk",
+    { "name": "imgui", "version>=": "1.92.6" },
     "rapidcsv",
     "simpleini",
     "spdlog"

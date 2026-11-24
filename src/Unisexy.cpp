@@ -8,6 +8,43 @@ namespace
 {
 	using HeadPartType = RE::BGSHeadPart::HeadPartType;
 
+	bool BoolMember(const RE::GFxValue& a_value, const char* a_name)
+	{
+		RE::GFxValue result;
+		return a_value.GetMember(a_name, &result) && result.IsBool() && result.GetBool();
+	}
+
+	bool ClipVisible(const RE::GFxValue& a_panel, const char* a_name)
+	{
+		RE::GFxValue clip;
+		return a_panel.GetMember(a_name, &clip) && clip.IsDisplayObject() && BoolMember(clip, "_visible");
+	}
+
+	bool GetLiveRaceMenu(RE::GFxMovieView* a_movie, RE::GFxValue& a_charGen)
+	{
+		if (!a_movie || !a_movie->GetVariable(&a_charGen, "_global.skse.plugins.CharGen") ||
+		    !a_charGen.IsObject() || !a_charGen.HasMember("ReloadSliders")) {
+			return false;
+		}
+
+		RE::GFxValue panel;
+		if (!a_movie->GetVariable(&panel, "_root.RaceSexMenuBaseInstance.RaceSexPanelsInstance") &&
+		    !a_movie->GetVariable(&panel, "root1.Menu_mc")) {
+			return false;
+		}
+
+		RE::GFxValue initialized;
+		if (panel.GetMember("bMenuInitialized", &initialized) && initialized.IsBool() && !initialized.GetBool()) {
+			return false;
+		}
+
+		// Leave a race change, Sculpt or a modal part picker alone until its lists are safe to rebuild.
+		return ClipVisible(panel, "racePanel") && !ClipVisible(panel, "loadingIcon") &&
+		       !BoolMember(panel, "bRaceChanging") &&
+		       !FUCK::IsPluginWindowOpen("FUCK-RACE", "RACE_PartPicker") &&
+		       !FUCK::IsPluginWindowOpen("FUCK-RACE", "RACE_Presets");
+	}
+
 	HeadPartType SettingsTypeFor(const RE::BGSHeadPart& a_part)
 	{
 		const auto type = static_cast<HeadPartType>(a_part.type.get());
@@ -34,8 +71,12 @@ namespace
 	}
 }
 
-void Unisexy::DoSexyStuff()
+void Unisexy::DoSexyStuff(bool a_prepareAll)
 {
+	if (_prepared) {
+		return;
+	}
+
 	logger::info("Starting Unisexy head part processing...");
 	const auto startTime = std::chrono::high_resolution_clock::now();
 
@@ -48,21 +89,19 @@ void Unisexy::DoSexyStuff()
 		return;
 	}
 
+	_prepared = true;
+
 	// Processing counters
 	int createdCount = 0;
 	int processedCount = 0;
 	int failedNoSourceFile = 0;
-	int disabledOriginalCount = 0;
 	int formIDConflictCount = 0;
 	int otherWarningCount = 0;
 
 	FormIDManager formIDManager;
 	std::vector<std::tuple<std::string, std::uint32_t, std::uint32_t>> formIDConflicts;  // Track conflict details (EditorID, Conflicting FormID, Final FormID)
 
-	// Track skipped parts by type and gender for summary reporting
-	std::map<RE::BGSHeadPart::HeadPartType, std::pair<int, int>> skippedByType;  // male skips, female skips
-
-	// Only log skips and process extra parts for these major types to avoid spam
+	// Types that can have a converted version and bound extra parts.
 	static const std::set<RE::BGSHeadPart::HeadPartType> reportableTypes = {
 		RE::BGSHeadPart::HeadPartType::kHair,
 		RE::BGSHeadPart::HeadPartType::kFacialHair,
@@ -93,6 +132,12 @@ void Unisexy::DoSexyStuff()
 	// Cache verbose logging setting
 	const bool verboseLogging = settings.IsVerboseLogging();
 
+	// Populate the default hair choices first to keep their allocation order from earlier releases.
+	// Other variants always follow in load order, regardless of which settings are enabled.
+	std::stable_partition(originalParts.begin(), originalParts.end(), [](const auto* a_part) {
+		return a_part && static_cast<HeadPartType>(a_part->type.get()) == HeadPartType::kHair;
+	});
+
 	// Process the original records. New clones are registered as they are made.
 	for (const auto& headPart : originalParts) {
 		if (!headPart) {
@@ -100,7 +145,11 @@ void Unisexy::DoSexyStuff()
 		}
 		processedCount++;
 
-		const auto headPartType = SettingsTypeFor(*headPart);
+		const auto headPartType = a_prepareAll ? SettingsTypeFor(*headPart) :
+		                                        static_cast<HeadPartType>(headPart->type.get());
+		if (!a_prepareAll && headPartType != HeadPartType::kHair) {
+			continue;
+		}
 
 		// Skip non-playable head parts
 		if (!headPart->flags.all(RE::BGSHeadPart::Flag::kPlayable)) {
@@ -120,45 +169,15 @@ void Unisexy::DoSexyStuff()
 		using Flag = RE::BGSHeadPart::Flag;
 		const bool isMale = headPart->flags.all(Flag::kMale);
 		const bool isFemale = headPart->flags.all(Flag::kFemale);
-		const bool isGenderless = !isMale && !isFemale;
-
-		// Handle genderless/unisex head parts
-		if (isGenderless) {
-			if (settings.IsShowOnlyUnisexy()) {
-				headPart->flags.reset(Flag::kPlayable);
-				disabledOriginalCount++;
-				if (verboseLogging) {
-					logger::info("Disabled genderless head part: {} [{:08X}] (Type: {})",
-						headPart->GetFormEditorID(), headPart->formID,
-						Settings::GetHeadPartTypeName(headPartType));
-				}
-			}
+		if (!isMale && !isFemale) {
+			_genderlessParts.push_back(headPart);
+			continue;
+		}
+		if (isMale == isFemale || !reportableTypes.contains(headPartType)) {
 			continue;
 		}
 
-		// Determine if this head part should be processed and target gender
-		bool shouldProcess = false;
-		bool toFemale = false;
-
-		if (isMale && !isFemale && settings.IsFemaleEnabled(headPartType)) {
-			// Convert male part to female
-			shouldProcess = true;
-			toFemale = true;
-		} else if (!isMale && isFemale && settings.IsMaleEnabled(headPartType)) {
-			// Convert female part to male
-			shouldProcess = true;
-			toFemale = false;
-		} else {
-			// Track skipped parts for summary reporting
-			if (reportableTypes.contains(headPartType)) {
-				if (isMale && !isFemale && !settings.IsFemaleEnabled(headPartType)) {
-					skippedByType[headPartType].second++;  // Female conversion disabled
-				} else if (!isMale && isFemale && !settings.IsMaleEnabled(headPartType)) {
-					skippedByType[headPartType].first++;  // Male conversion disabled
-				}
-			}
-			continue;
-		}
+		const bool toFemale = isMale;
 
 		// Generate EditorID for the new head part
 		const std::string newEditorID = HeadPartUtils::GenerateUnisexyEditorID(headPart);
@@ -212,16 +231,14 @@ void Unisexy::DoSexyStuff()
 		// Set the file for the new head part
 		newHeadPart->SetFile(const_cast<RE::TESFile*>(targetFile));
 
-		// Process extra parts
-		if (reportableTypes.contains(headPartType)) {
-			if (!HeadPartUtils::ProcessExtraParts(
-					newHeadPart, headPart, formIDManager, targetFile,
-					existingEditorIDs, editorIDToForm, settings, createdCount, formIDConflicts)) {
-				logger::error("Failed to process extra parts for {}", newEditorID);
-				otherWarningCount++;  // Increment for extra parts processing failure
-				delete newHeadPart;
-				continue;
-			}
+		// Reuse converted extra parts before registering the primary part.
+		if (!HeadPartUtils::ProcessExtraParts(
+				newHeadPart, headPart, formIDManager, targetFile,
+				existingEditorIDs, editorIDToForm, settings, createdCount, formIDConflicts)) {
+			logger::error("Failed to process extra parts for {}", newEditorID);
+			otherWarningCount++;
+			delete newHeadPart;
+			continue;
 		}
 
 		// Register the new head part with the data handler
@@ -229,6 +246,7 @@ void Unisexy::DoSexyStuff()
 		existingEditorIDs.insert(newEditorID);
 		editorIDToForm[newEditorID] = newHeadPart;
 		createdCount++;
+		_variants.push_back({ headPart, newHeadPart, headPartType, toFemale });
 
 		if (verboseLogging) {
 			logger::info("Created head part: {} [{:08X}] (Type: {}) from source [{:08X}]",
@@ -236,51 +254,19 @@ void Unisexy::DoSexyStuff()
 				Settings::GetHeadPartTypeName(headPartType),
 				headPart->formID);
 		}
-
-		// Hide the original after its replacement has been registered.
-		if (settings.IsShowOnlyUnisexy(headPartType)) {
-			headPart->flags.reset(Flag::kPlayable);
-			disabledOriginalCount++;
-			if (verboseLogging) {
-				logger::info("Disabled original head part: {} [{:08X}] (Type: {})",
-					headPart->GetFormEditorID(), headPart->formID,
-					Settings::GetHeadPartTypeName(headPartType));
-			}
-		}
 	}
 
 	// Calculate processing time and log summary
 	const auto endTime = std::chrono::high_resolution_clock::now();
 	const auto duration = std::chrono::duration<double>(endTime - startTime).count();
-	logger::info("Processing completed in {:.2f} seconds. Processed {} head parts, created {} new parts, disabled {} original parts.",
-		duration, processedCount, createdCount, disabledOriginalCount);
+	logger::info("Processing completed in {:.2f} seconds. Processed {} head parts and prepared {} variants and extra parts.",
+		duration, processedCount, createdCount);
 
 	if (failedNoSourceFile > 0) {
 		logger::info("Failed to process {} head parts due to missing source files.", failedNoSourceFile);
 	}
 
-	// Report skipped parts and warnings summary only if verbose logging is enabled
 	if (verboseLogging) {
-		bool loggedAnySkips = false;
-		for (const auto& type : reportableTypes) {
-			const auto it = skippedByType.find(type);
-			if (it != skippedByType.end() && (it->second.first > 0 || it->second.second > 0)) {
-				if (!loggedAnySkips) {
-					logger::info("Skipped head parts due to disabled settings:");
-					loggedAnySkips = true;
-				}
-				if (it->second.first > 0) {
-					logger::info("  {} (Male conversion): {}", Settings::GetHeadPartTypeName(type), it->second.first);
-				}
-				if (it->second.second > 0) {
-					logger::info("  {} (Female conversion): {}", Settings::GetHeadPartTypeName(type), it->second.second);
-				}
-			}
-		}
-		if (!loggedAnySkips) {
-			logger::info("No head parts were skipped due to disabled settings.");
-		}
-
 		// Log warnings summary
 		logger::info("Warning summary:");
 		logger::info("  FormID conflicts: {}", formIDConflictCount);
@@ -299,5 +285,111 @@ void Unisexy::DoSexyStuff()
 				}
 			}
 		}
+	}
+
+	ApplySettings(settings.GetValues());
+}
+
+void Unisexy::ApplySettings(const Settings::Values& a_values)
+{
+	_pendingSettings = a_values;
+	ApplyPendingSettings();
+}
+
+void Unisexy::ApplyPendingSettings()
+{
+	if (!_pendingSettings) {
+		return;
+	}
+
+	auto* ui = RE::UI::GetSingleton();
+	const bool raceMenuOpen = ui && ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME);
+	RE::GFxValue charGen;
+	RE::TESNPC* npc = nullptr;
+	RE::PlayerCharacter* player = nullptr;
+	if (raceMenuOpen) {
+		const auto menu = ui->GetMenu(RE::RaceSexMenu::MENU_NAME);
+		player = RE::PlayerCharacter::GetSingleton();
+		npc = player ? player->GetActorBase() : nullptr;
+		if (!npc || ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME) ||
+		    !GetLiveRaceMenu(menu ? menu->uiMovie.get() : nullptr, charGen)) {
+			return;
+		}
+	}
+
+	using Flag = RE::BGSHeadPart::Flag;
+	const auto values = *_pendingSettings;
+	const bool hasOverlays = npc && npc->HasOverlays();
+	std::vector<RE::BGSHeadPart*> changedParts;
+	bool deferred = false;
+
+	const auto setPlayable = [&](RE::BGSHeadPart* a_part, bool a_playable) {
+		if (a_part->flags.all(Flag::kPlayable) == a_playable) {
+			return;
+		}
+
+		if (!a_playable && npc) {
+			// Keep the worn part in RaceMenu's list so rebuilding it can't select a different part.
+			for (int i = 0; npc->headParts && i < npc->numHeadParts; ++i) {
+				if (npc->headParts[i] == a_part) {
+					deferred = true;
+					return;
+				}
+			}
+			if (hasOverlays && npc->GetHeadPartOverlayByType(static_cast<HeadPartType>(a_part->type.get())) == a_part) {
+				deferred = true;
+				return;
+			}
+		}
+
+		if (raceMenuOpen) {
+			changedParts.push_back(a_part);
+		}
+		if (a_playable) {
+			a_part->flags.set(Flag::kPlayable);
+		} else {
+			a_part->flags.reset(Flag::kPlayable);
+		}
+	};
+
+	for (const auto& variant : _variants) {
+		const bool enabled = values.IsEnabled(variant.type, variant.toFemale);
+		setPlayable(variant.converted, enabled);
+		setPlayable(variant.original, !(enabled && values.IsShowOnly(variant.type)));
+	}
+	for (auto* part : _genderlessParts) {
+		setPlayable(part, !values.showOnlyAll);
+	}
+
+	auto* hairColour = npc && npc->headRelatedData ? npc->headRelatedData->hairColor : nullptr;
+	const auto colour = hairColour ? std::optional{ hairColour->color } : std::nullopt;
+	if (!changedParts.empty() && !charGen.Invoke("ReloadSliders", nullptr, nullptr, 0)) {
+		// Keep the old flags if the movie couldn't rebuild its lists.
+		for (auto i = changedParts.rbegin(); i != changedParts.rend(); ++i) {
+			if ((*i)->flags.all(Flag::kPlayable)) {
+				(*i)->flags.reset(Flag::kPlayable);
+			} else {
+				(*i)->flags.set(Flag::kPlayable);
+			}
+		}
+		logger::warn("Couldn't reload RaceMenu sliders. Unisexy changes will be retried when RaceMenu closes.");
+		return;
+	}
+
+	if (!changedParts.empty() && colour && npc->headRelatedData) {
+		// ReloadSliders can restore the race's hair colour. Put the selected colour back before the queued 3D rebuild.
+		hairColour->color = *colour;
+		npc->headRelatedData->hairColor = hairColour;
+		if (auto* model = player->Get3D(false)) {
+			constexpr float scale = 2.0f / 255.0f;
+			model->UpdateHairColor(RE::NiColor{ colour->red * scale, colour->green * scale, colour->blue * scale });
+		}
+	}
+
+	if (!deferred) {
+		_pendingSettings.reset();
+	}
+	if (values.verboseLogging) {
+		logger::info("Applied Unisexy head-part visibility settings.");
 	}
 }

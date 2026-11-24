@@ -19,7 +19,7 @@ namespace HeadPartUtils
 			return "";
 		}
 
-		// Reserve space to avoid reallocation
+		// FormIDManager hashes this EditorID. Changing "_Unisexy" can change the FormIDs saved in RaceMenu presets.
 		std::string result;
 		result.reserve(std::char_traits<char>::length(editorID) + 8);  // "_Unisexy" is 8 chars
 		result = editorID;
@@ -180,7 +180,7 @@ namespace HeadPartUtils
 				continue;
 			}
 
-			// Generate EditorID for gender-flipped extra part
+			// Extra part EditorIDs also seed their FormIDs. Keep these names stable for existing presets.
 			const char* extraEditorID = extraPart->GetFormEditorID();
 			std::string newEditorID;
 			if (extraEditorID) {
