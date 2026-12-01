@@ -9,6 +9,9 @@ set(headers ${headers}
 	src/FormIDManager.h
 	src/HeadPartUtils.h
 	src/PCH.h
+	src/PresetSync.h
+	src/RaceFilter.h
+	src/SKEE.h
 	src/Settings.h
 	src/Unisexy.h
 )

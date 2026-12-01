@@ -31,7 +31,8 @@ namespace HeadPartUtils
 		RE::IFormFactory* a_factory,
 		const RE::BGSHeadPart* a_sourcePart,
 		const std::string& a_newEditorID,
-		bool a_toFemale)
+		bool a_toFemale,
+		RE::BGSListForm* a_validRaces)
 	{
 		if (!a_factory) {
 			logger::error("CreateUnisexyHeadPart called with null factory");
@@ -58,7 +59,7 @@ namespace HeadPartUtils
 		newHeadPart->extraParts = a_sourcePart->extraParts;
 		newHeadPart->textureSet = a_sourcePart->textureSet;
 		newHeadPart->color = a_sourcePart->color;
-		newHeadPart->validRaces = a_sourcePart->validRaces;
+		newHeadPart->validRaces = a_validRaces ? a_validRaces : a_sourcePart->validRaces;
 		newHeadPart->model = a_sourcePart->model;
 
 		// Copy the TRI paths as managed strings. The model objects carry their own engine state.
@@ -91,7 +92,8 @@ namespace HeadPartUtils
 		std::unordered_map<std::string, RE::BGSHeadPart*>& a_editorIDToForm,
 		const Settings& a_settings,
 		int& a_createdCount,
-		std::vector<std::tuple<std::string, std::uint32_t, std::uint32_t>>& a_conflictDetails)
+		std::vector<std::tuple<std::string, std::uint32_t, std::uint32_t>>& a_conflictDetails,
+		bool a_useStableHash)
 	{
 		if (!a_newHeadPart) {
 			logger::error("ProcessExtraParts called with null new head part");
@@ -181,12 +183,16 @@ namespace HeadPartUtils
 			}
 
 			// Extra part EditorIDs also seed their FormIDs. Keep these names stable for existing presets.
+			// Guard against empty string EditorIDs (""): previously they all became "_Unisexy" and
+			// collided on the first unnamed extra part.
 			const char* extraEditorID = extraPart->GetFormEditorID();
 			std::string newEditorID;
-			if (extraEditorID) {
+			if (extraEditorID && extraEditorID[0] != '\0') {
 				newEditorID.reserve(std::char_traits<char>::length(extraEditorID) + 8);
 				newEditorID = extraEditorID;
 				newEditorID += "_Unisexy";
+			} else if (const auto* extraFile = extraPart->GetFile(0)) {
+				newEditorID = fmt::format("ExtraPart_{}_{:06X}_Unisexy", extraFile->GetFilename(), extraPart->GetLocalFormID());
 			} else {
 				newEditorID = fmt::format("ExtraPart_{:08X}_Unisexy", extraPart->formID);
 			}
@@ -238,7 +244,7 @@ namespace HeadPartUtils
 			// Assign FormID and register with data handler
 			std::uint32_t conflictFormID = 0;
 
-			if (!a_formIDManager.AssignFormID(newExtraPart, a_targetFile, conflictFormID)) {
+			if (!a_formIDManager.AssignFormID(newExtraPart, a_targetFile, conflictFormID, a_useStableHash)) {
 				a_conflictDetails.emplace_back(newEditorID, conflictFormID, 0);
 				logger::error("Failed to assign FormID for extra part {} (Source: {} [{:08X}])",
 					newEditorID,
