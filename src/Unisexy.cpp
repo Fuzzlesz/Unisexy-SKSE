@@ -2,6 +2,8 @@
 #include "FormIDManager.h"
 #include "HeadPartUtils.h"
 #include "PCH.h"
+#include "PresetSync.h"
+#include "RaceFilter.h"
 #include "Settings.h"
 
 namespace
@@ -91,7 +93,45 @@ void Unisexy::DoSexyStuff(bool a_prepareAll)
 
 	_prepared = true;
 
+	// Optional dedicated empty regular plugin (Unisexy.esp).
+	// Why this exists:
+	//   1) Borrowing FormIDs from the source plugin exhausts the 12-bit (4,095) ESL range on large
+	//      ESL hair/eye mods (e.g. KS Hairdo's), causing hundreds of parts (~940 in testing) to fail
+	//      creation. A regular plugin provides ~16.7M FormIDs (0x800..0xFFFFFF).
+	//   2) Source plugins can add new records in future updates and collide with borrowed IDs; an
+	//      empty dedicated plugin has no source records to collide with.
+	//   3) When active, we pair it with a fixed FNV-1a hash (FormIDManager) and deterministic
+	//      EditorID-order processing so FormIDs stay stable across compiler updates and load-order
+	//      changes.
+	// When Unisexy.esp is not installed/enabled, we fall back to the standard 3.0.0 source-plugin
+	// behaviour so existing users who run without an .esp keep full save and preset compatibility.
+	const RE::TESFile* idPlugin = dataHandler.LookupLoadedModByName(ID_PLUGIN_NAME);
+	bool useDedicatedPlugin = false;
+	if (idPlugin) {
+		if (!idPlugin->IsLight() && idPlugin->GetCompileIndex() < 0xFE) {
+			useDedicatedPlugin = true;
+			logger::info("Using dedicated plugin {} (index {:02X}) for Unisexy FormIDs.",
+				ID_PLUGIN_NAME, idPlugin->GetCompileIndex());
+		} else {
+			logger::warn("{} is ESL-flagged or invalid (index {:02X}); falling back to source-plugin FormIDs. Keep {} as a regular plugin to use dedicated IDs.",
+				ID_PLUGIN_NAME, idPlugin->GetCompileIndex(), ID_PLUGIN_NAME);
+		}
+	} else if (const auto* lightIdPlugin = dataHandler.LookupLoadedLightModByName(ID_PLUGIN_NAME)) {
+		logger::warn("{} is loaded as an ESL (light index {:03X}); falling back to source-plugin FormIDs. Keep {} as a regular (non-ESL) plugin to use dedicated IDs.",
+			ID_PLUGIN_NAME, lightIdPlugin->smallFileCompileIndex, ID_PLUGIN_NAME);
+	}
+
+	// Resolve the race filter. A filter that matches no race must not fall back to "every race".
+	auto& raceFilter = *RaceFilter::GetSingleton();
+	raceFilter.Init(settings);
+	const bool raceFilterActive = raceFilter.IsActive();
+	if (raceFilterActive && !raceFilter.HasTargets()) {
+		logger::error("Race filter is set but none of its races were found. No Unisexy parts created - check [RaceFilter] Races in the INI.");
+		return;
+	}
+
 	// Processing counters
+	int skippedByRaceFilter = 0;
 	int createdCount = 0;
 	int processedCount = 0;
 	int failedNoSourceFile = 0;
@@ -132,8 +172,26 @@ void Unisexy::DoSexyStuff(bool a_prepareAll)
 	// Cache verbose logging setting
 	const bool verboseLogging = settings.IsVerboseLogging();
 
+	// In dedicated-plugin mode, sort head parts by (EditorID, defining plugin, local FormID)
+	// before partitioning so FormID collision resolution is independent of load order.
+	if (useDedicatedPlugin) {
+		const auto sortKey = [](const RE::BGSHeadPart* a_part) {
+			if (!a_part) {
+				return std::tuple(std::string_view(), std::string_view(), std::uint32_t{ 0 });
+			}
+			const char* editorID = a_part->GetFormEditorID();
+			const auto* file = a_part->GetFile(0);
+			return std::tuple(
+				editorID ? std::string_view(editorID) : std::string_view(),
+				file ? std::string_view(file->GetFilename()) : std::string_view(),
+				file ? a_part->GetLocalFormID() : a_part->formID);
+		};
+		std::ranges::sort(originalParts, {}, sortKey);
+	}
+
 	// Populate the default hair choices first to keep their allocation order from earlier releases.
-	// Other variants always follow in load order, regardless of which settings are enabled.
+	// Other variants always follow in load order (or EditorID order in dedicated-plugin mode),
+	// regardless of which settings are enabled.
 	std::stable_partition(originalParts.begin(), originalParts.end(), [](const auto* a_part) {
 		return a_part && static_cast<HeadPartType>(a_part->type.get()) == HeadPartType::kHair;
 	});
@@ -194,16 +252,26 @@ void Unisexy::DoSexyStuff(bool a_prepareAll)
 			continue;
 		}
 
+		// With the race filter on, the copy is only valid for the target races that could use the original
+		RE::BGSListForm* filteredRaces = nullptr;
+		if (raceFilterActive) {
+			filteredRaces = raceFilter.GetFilteredList(headPart->validRaces);
+			if (!filteredRaces) {
+				skippedByRaceFilter++;
+				continue;
+			}
+		}
+
 		// Create the new gender-flipped head part
 		auto* newHeadPart = HeadPartUtils::CreateUnisexyHeadPart(
-			headFactory, headPart, newEditorID, toFemale);
+			headFactory, headPart, newEditorID, toFemale, filteredRaces);
 		if (!newHeadPart) {
 			otherWarningCount++;  // Increment for memory allocation failure
 			continue;
 		}
 
-		// Get source file for FormID assignment
-		const RE::TESFile* targetFile = headPart->GetFile();
+		// Use the dedicated Unisexy.esp namespace when active; otherwise borrow from the source plugin
+		const RE::TESFile* targetFile = useDedicatedPlugin ? idPlugin : headPart->GetFile();
 		if (!targetFile) {
 			failedNoSourceFile++;
 			logger::error("No source file found for head part {} [{:08X}]. Skipping.",
@@ -214,7 +282,7 @@ void Unisexy::DoSexyStuff(bool a_prepareAll)
 
 		// Assign FormID to the new head part
 		std::uint32_t conflictFormID = 0;
-		if (!formIDManager.AssignFormID(newHeadPart, targetFile, conflictFormID)) {
+		if (!formIDManager.AssignFormID(newHeadPart, targetFile, conflictFormID, useDedicatedPlugin)) {
 			formIDConflictCount++;                                         // Increment for FormID conflict
 			formIDConflicts.emplace_back(newEditorID, conflictFormID, 0);  // Store conflict with no final FormID
 			logger::error("Failed to assign FormID for {}", newEditorID);
@@ -234,7 +302,7 @@ void Unisexy::DoSexyStuff(bool a_prepareAll)
 		// Reuse converted extra parts before registering the primary part.
 		if (!HeadPartUtils::ProcessExtraParts(
 				newHeadPart, headPart, formIDManager, targetFile,
-				existingEditorIDs, editorIDToForm, settings, createdCount, formIDConflicts)) {
+				existingEditorIDs, editorIDToForm, settings, createdCount, formIDConflicts, useDedicatedPlugin)) {
 			logger::error("Failed to process extra parts for {}", newEditorID);
 			otherWarningCount++;
 			delete newHeadPart;
@@ -245,6 +313,7 @@ void Unisexy::DoSexyStuff(bool a_prepareAll)
 		dataHandler.AddFormToDataHandler(newHeadPart);
 		existingEditorIDs.insert(newEditorID);
 		editorIDToForm[newEditorID] = newHeadPart;
+		PresetSync::GetSingleton()->RegisterPart(newHeadPart, newEditorID);
 		createdCount++;
 		_variants.push_back({ headPart, newHeadPart, headPartType, toFemale });
 
@@ -261,6 +330,10 @@ void Unisexy::DoSexyStuff(bool a_prepareAll)
 	const auto duration = std::chrono::duration<double>(endTime - startTime).count();
 	logger::info("Processing completed in {:.2f} seconds. Processed {} head parts and prepared {} variants and extra parts.",
 		duration, processedCount, createdCount);
+
+	if (raceFilterActive) {
+		logger::info("Race filter skipped {} head parts that none of the target races can use.", skippedByRaceFilter);
+	}
 
 	if (failedNoSourceFile > 0) {
 		logger::info("Failed to process {} head parts due to missing source files.", failedNoSourceFile);
@@ -352,13 +425,16 @@ void Unisexy::ApplyPendingSettings()
 		}
 	};
 
+	// While RaceFilter is active, never hide original head parts because kPlayable is global
+	// and hiding them would strip the originals from every race outside the filter.
+	const bool raceFilterActive = RaceFilter::GetSingleton()->IsActive();
 	for (const auto& variant : _variants) {
 		const bool enabled = values.IsEnabled(variant.type, variant.toFemale);
 		setPlayable(variant.converted, enabled);
-		setPlayable(variant.original, !(enabled && values.IsShowOnly(variant.type)));
+		setPlayable(variant.original, !(!raceFilterActive && enabled && values.IsShowOnly(variant.type)));
 	}
 	for (auto* part : _genderlessParts) {
-		setPlayable(part, !values.showOnlyAll);
+		setPlayable(part, !(!raceFilterActive && values.showOnlyAll));
 	}
 
 	auto* hairColour = npc && npc->headRelatedData ? npc->headRelatedData->hairColor : nullptr;

@@ -1,16 +1,33 @@
 #include "FUCK_Register.h"
+#include "PresetSync.h"
 
 void OnInit(SKSE::MessagingInterface::Message* a_msg)
 {
-	if (a_msg->type != SKSE::MessagingInterface::kDataLoaded) {
-		return;
-	}
-
-	if (FUCK::Connect("Unisexy")) {
-		FUCK_Register::Install();
-	} else {
-		logger::info("FUCK API unavailable. Using the default hair conversions.");
-		Unisexy::GetSingleton()->DoSexyStuff(false);
+	switch (a_msg->type) {
+	case SKSE::MessagingInterface::kPostPostLoad:
+		// RaceMenu registers its interface exchange listener at kPostLoad.
+		PresetSync::GetSingleton()->AcquireInterface();
+		break;
+	case SKSE::MessagingInterface::kDataLoaded:
+		if (FUCK::Connect("Unisexy")) {
+			FUCK_Register::Install();
+		} else {
+			logger::info("FUCK API unavailable. Using the default hair conversions.");
+			Unisexy::GetSingleton()->DoSexyStuff(false);
+		}
+		PresetSync::GetSingleton()->Install();
+		break;
+	case SKSE::MessagingInterface::kPreLoadGame:
+		PresetSync::GetSingleton()->OnPreLoadGame();
+		break;
+	case SKSE::MessagingInterface::kPostLoadGame:
+		PresetSync::GetSingleton()->OnGameLoaded();
+		break;
+	case SKSE::MessagingInterface::kNewGame:
+		PresetSync::GetSingleton()->OnNewGame();
+		break;
+	default:
+		break;
 	}
 }
 

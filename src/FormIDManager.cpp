@@ -4,7 +4,8 @@
 namespace
 {
 	// Constants for FormID generation and conflict handling
-	constexpr std::uint32_t FORMID_MIN = 0x800;        // Minimum valid FormID
+	constexpr std::uint32_t FORMID_MIN = 0x800;        // Standard minimum FormID
+	constexpr std::uint32_t ESL_LOW_START = 0x001;     // Lowest usable ESL FormID (Skyrim 1.6.1130+ allows 0x001..0xFFF)
 	constexpr std::uint32_t MAX_FORMID_ATTEMPTS = 10;  // Maximum attempts to resolve FormID conflicts
 
 	// ESL (Light Plugin) constants
@@ -18,20 +19,39 @@ namespace
 	constexpr std::uint32_t ESP_INDEX_MASK = 0xFF000000;  // Mask for ESP/ESM index (bits 24-31)
 	constexpr std::uint32_t ESP_INDEX_SHIFT = 24;         // Bit shift for ESP/ESM index
 
-	// Generate a deterministic FormID based on EditorID
-	std::uint32_t GenerateBaseFormID(const std::string& editorID, bool isLight)
+	// Fixed FNV-1a 64-bit hash used in dedicated Unisexy.esp mode.
+	// Unlike std::hash, whose output is implementation-defined and can change across compiler or
+	// STL updates, these FormIDs are stored in save games and RaceMenu presets; pinning the hash
+	// keeps every assigned FormID identical across builds.
+	std::uint64_t StableHash(std::string_view a_text)
 	{
-		std::hash<std::string> hasher;
-		size_t hash = hasher(editorID);
-		std::uint32_t maxFormID = isLight ? ESL_HIGH_START : ESP_HIGH_START;
-		std::uint32_t range = maxFormID - FORMID_MIN + 1;
+		std::uint64_t hash = 0xCBF29CE484222325ULL;
+		for (const char c : a_text) {
+			hash ^= static_cast<std::uint8_t>(c);
+			hash *= 0x100000001B3ULL;
+		}
+		return hash;
+	}
+
+	// Generate a deterministic FormID based on EditorID
+	std::uint32_t GenerateBaseFormID(const std::string& editorID, bool isLight, bool a_useStableHash)
+	{
+		const std::uint64_t hash = a_useStableHash
+			? StableHash(editorID)
+			: static_cast<std::uint64_t>(std::hash<std::string>{}(editorID));
+		const std::uint32_t maxFormID = isLight ? ESL_HIGH_START : ESP_HIGH_START;
+		const std::uint32_t range = maxFormID - FORMID_MIN + 1;
 		return maxFormID - (static_cast<std::uint32_t>(hash % range));
 	}
 }
 
 FormIDManager::FormIDManager() = default;
 
-bool FormIDManager::AssignFormID(RE::TESForm* form, const RE::TESFile* targetFile, std::uint32_t& outConflictFormID)
+bool FormIDManager::AssignFormID(
+	RE::TESForm* form,
+	const RE::TESFile* targetFile,
+	std::uint32_t& outConflictFormID,
+	bool a_useStableHash)
 {
 	// Validate input parameters
 	if (!form || !targetFile) {
@@ -51,11 +71,15 @@ bool FormIDManager::AssignFormID(RE::TESForm* form, const RE::TESFile* targetFil
 	auto& assignedIDs = assignedFormIDs_[targetFile];
 
 	// Generate initial FormID based on EditorID
-	const auto startCounter = GenerateBaseFormID(editorID, isLight);
+	const auto startCounter = GenerateBaseFormID(editorID, isLight, a_useStableHash);
 	std::uint32_t counter = startCounter;
 	if (verboseLogging) {
 		logger::info("Generated FormID counter {:04X} for '{}'", counter, editorID);
 	}
+
+	const auto pluginPrefix = isLight
+		? ESL_FLAG | (static_cast<std::uint32_t>(targetFile->smallFileCompileIndex) << ESL_INDEX_SHIFT)
+		: static_cast<std::uint32_t>(targetFile->compileIndex) << ESP_INDEX_SHIFT;
 
 	std::uint32_t newFormID = 0;
 	std::uint32_t attemptCount = 0;
@@ -63,13 +87,7 @@ bool FormIDManager::AssignFormID(RE::TESForm* form, const RE::TESFile* targetFil
 
 	// Attempt to assign a unique FormID
 	while (attemptCount < MAX_FORMID_ATTEMPTS && counter >= FORMID_MIN) {
-		// Construct FormID based on plugin type
-		if (isLight) {
-			newFormID = ESL_FLAG |
-			            ((static_cast<std::uint32_t>(targetFile->smallFileCompileIndex) << ESL_INDEX_SHIFT) | counter);
-		} else {
-			newFormID = ((static_cast<std::uint32_t>(targetFile->compileIndex) << ESP_INDEX_SHIFT) | counter);
-		}
+		newFormID = pluginPrefix | counter;
 
 		// Validate constructed FormID
 		if (newFormID == 0) {
@@ -124,12 +142,7 @@ bool FormIDManager::AssignFormID(RE::TESForm* form, const RE::TESFile* targetFil
 		logger::warn("Hash-derived attempts exhausted for '{}', continuing decrement from {:04X}", editorID, counter);
 	}
 	while (counter >= FORMID_MIN) {
-		if (isLight) {
-			newFormID = ESL_FLAG |
-			            ((static_cast<std::uint32_t>(targetFile->smallFileCompileIndex) << ESL_INDEX_SHIFT) | counter);
-		} else {
-			newFormID = ((static_cast<std::uint32_t>(targetFile->compileIndex) << ESP_INDEX_SHIFT) | counter);
-		}
+		newFormID = pluginPrefix | counter;
 
 		if (newFormID != 0 && assignedIDs.find(newFormID) == assignedIDs.end()) {
 			auto* existingForm = RE::TESForm::LookupByID(newFormID);
@@ -151,10 +164,6 @@ bool FormIDManager::AssignFormID(RE::TESForm* form, const RE::TESFile* targetFil
 
 	// The downward scan reached the minimum. Try the IDs above the original candidate.
 	const auto maxFormID = isLight ? ESL_HIGH_START : ESP_HIGH_START;
-	const auto pluginPrefix = isLight
-		? ESL_FLAG | (static_cast<std::uint32_t>(targetFile->smallFileCompileIndex) << ESL_INDEX_SHIFT)
-		: static_cast<std::uint32_t>(targetFile->compileIndex) << ESP_INDEX_SHIFT;
-
 	for (auto upCounter = startCounter + 1; upCounter <= maxFormID; ++upCounter) {
 		newFormID = pluginPrefix | upCounter;
 		if (assignedIDs.contains(newFormID) || RE::TESForm::LookupByID(newFormID)) {
@@ -170,7 +179,31 @@ bool FormIDManager::AssignFormID(RE::TESForm* form, const RE::TESFile* targetFil
 		return true;
 	}
 
+	// Last-resort ESL fallback: when a large ESL plugin (e.g. KS Hairdo's or CVEO addons)
+	// exhausts 0x800..0xFFF while Unisexy.esp is not enabled, dip into the lower 0x001..0x7FF
+	// ESL range accepted by Skyrim 1.6.1130+ instead of dropping parts. Existing parts that fit
+	// in 0x800..0xFFF keep their exact FormIDs untouched.
+	if (isLight) {
+		for (std::uint32_t lowCounter = FORMID_MIN - 1; lowCounter >= ESL_LOW_START; --lowCounter) {
+			newFormID = pluginPrefix | lowCounter;
+			if (assignedIDs.contains(newFormID) || RE::TESForm::LookupByID(newFormID)) {
+				if (lowCounter == ESL_LOW_START) {
+					break;
+				}
+				continue;
+			}
+
+			form->SetFormID(newFormID, false);
+			assignedIDs.insert(newFormID);
+			if (verboseLogging) {
+				logger::info("Assigned FormID {:08X} to '{}' in plugin '{}' (low-ESL fallback)",
+					newFormID, editorID, targetFile->GetFilename());
+			}
+			return true;
+		}
+	}
+
 	logger::error("Failed to assign FormID for '{}' in plugin '{}' — no available FormIDs remain in range [{:04X}..{:04X}]",
-		editorID, targetFile->GetFilename(), FORMID_MIN, maxFormID);
+		editorID, targetFile->GetFilename(), isLight ? ESL_LOW_START : FORMID_MIN, maxFormID);
 	return false;
 }

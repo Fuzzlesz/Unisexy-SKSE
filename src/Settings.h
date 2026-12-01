@@ -28,6 +28,9 @@ public:
 		bool showOnlyScars = false;
 		bool showOnlyBrows = false;
 		bool showOnlyFacialHair = false;
+		bool savePartsToRaceMenuPreset = true;
+		bool restorePartsOnGameLoad = true;
+		std::string raceFilterRaces;
 		bool verboseLogging = false;
 
 		bool IsEnabled(HeadPartType a_type, bool a_toFemale) const;
@@ -40,11 +43,19 @@ public:
 
 	void Load();
 	const Values& GetValues() const { return _values; }
-	bool IsVerboseLogging() const { return _values.verboseLogging; }
+	bool IsVerboseLogging() const { return _verboseLogging.load(std::memory_order_relaxed); }
+	bool IsPresetSyncEnabled() const { return _savePartsToRaceMenuPreset.load(std::memory_order_relaxed); }
+	bool IsRestorePartsOnGameLoad() const { return _restorePartsOnGameLoad.load(std::memory_order_relaxed); }
+	std::vector<std::string> GetRaceFilterRaces() const;
 	static std::string GetHeadPartTypeName(HeadPartType a_type);
 
 private:
+	void SyncAtomics();
+
 	Values _defaults;
 	Values _values;
+	std::atomic<bool> _verboseLogging{ false };
+	std::atomic<bool> _savePartsToRaceMenuPreset{ true };
+	std::atomic<bool> _restorePartsOnGameLoad{ true };
 	bool _dirty = false;
 };

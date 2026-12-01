@@ -1,5 +1,8 @@
 #include "Settings.h"
+#include "RaceFilter.h"
 #include "Unisexy.h"
+
+#include <cctype>
 
 namespace
 {
@@ -53,6 +56,15 @@ namespace
 		{ "FacialHair", &Values::showOnlyFacialHair },
 	} };
 
+	const FUCK::INI::Fields<Values> PRESET{ "Preset", {
+		{ "SavePartsToRaceMenuPreset", &Values::savePartsToRaceMenuPreset },
+		{ "RestorePartsOnGameLoad", &Values::restorePartsOnGameLoad },
+	} };
+
+	const FUCK::INI::Fields<Values> RACE_FILTER{ "RaceFilter", {
+		{ "Races", &Values::raceFilterRaces },
+	} };
+
 	const FUCK::INI::Fields<Values> DEBUG{ "Debug", {
 		{ "VerboseLogging", &Values::verboseLogging },
 	} };
@@ -87,6 +99,8 @@ void Settings::Load()
 		const auto defaults = a_values;
 		CONVERSIONS.Load(a_ini, a_values, defaults);
 		VISIBILITY.Load(a_ini, a_values, defaults);
+		PRESET.Load(a_ini, a_values, defaults);
+		RACE_FILTER.Load(a_ini, a_values, defaults);
 		DEBUG.Load(a_ini, a_values, defaults);
 	};
 
@@ -96,6 +110,14 @@ void Settings::Load()
 	_values = _defaults;
 	// Each layer keeps the values loaded from earlier layers for keys it omits.
 	settings.Load([&](const CSimpleIniA& ini) { loadFields(ini, _values); });
+	SyncAtomics();
+}
+
+void Settings::SyncAtomics()
+{
+	_verboseLogging.store(_values.verboseLogging, std::memory_order_relaxed);
+	_savePartsToRaceMenuPreset.store(_values.savePartsToRaceMenuPreset, std::memory_order_relaxed);
+	_restorePartsOnGameLoad.store(_values.restorePartsOnGameLoad, std::memory_order_relaxed);
 }
 
 void Settings::OnClose()
@@ -107,6 +129,8 @@ void Settings::OnClose()
 	FUCK::PluginSettings().Save([this](CSimpleIniA& ini) {
 		CONVERSIONS.Save(ini, _values, _defaults);
 		VISIBILITY.Save(ini, _values, _defaults);
+		PRESET.Save(ini, _values, _defaults);
+		RACE_FILTER.Save(ini, _values, _defaults);
 		DEBUG.Save(ini, _values, _defaults);
 	});
 	_dirty = false;
@@ -120,8 +144,12 @@ void Settings::OnClose()
 void Settings::Draw()
 {
 	bool changed = false;
+	const bool raceFilterActive = RaceFilter::GetSingleton()->IsActive();
+
+	FUCK::BeginDisabled(raceFilterActive);
 	changed |= FUCK::Checkbox("$UNISEXY_ShowOnlyAll"_T, &_values.showOnlyAll);
 	OptionTooltip("$UNISEXY_ShowOnlyAllTip"_T);
+	FUCK::EndDisabled();
 
 	if (FUCK::BeginTable("##UnisexyParts", 4, FUCK::TableFlags::kSizingStretchProp | FUCK::TableFlags::kRowBg)) {
 		FUCK::TableSetupColumn("$UNISEXY_Part"_T);
@@ -142,7 +170,7 @@ void Settings::Draw()
 			changed |= FUCK::Checkbox("##Female", &(_values.*part.female), false, false);
 			OptionTooltip("$UNISEXY_ForFemaleTip"_T);
 			FUCK::TableNextColumn();
-			FUCK::BeginDisabled(_values.showOnlyAll);
+			FUCK::BeginDisabled(raceFilterActive || _values.showOnlyAll);
 			bool showOnly = _values.showOnlyAll || _values.*part.showOnly;
 			if (FUCK::Checkbox("##ShowOnly", &showOnly, false, false)) {
 				_values.*part.showOnly = showOnly;
@@ -156,18 +184,62 @@ void Settings::Draw()
 	}
 
 	FUCK::Spacing();
+	changed |= FUCK::Checkbox("$UNISEXY_PresetSync"_T, &_values.savePartsToRaceMenuPreset);
+	OptionTooltip("$UNISEXY_PresetSyncTip"_T);
+	FUCK::BeginDisabled(!_values.savePartsToRaceMenuPreset);
+	changed |= FUCK::Checkbox("$UNISEXY_RestoreOnLoad"_T, &_values.restorePartsOnGameLoad);
+	OptionTooltip("$UNISEXY_RestoreOnLoadTip"_T);
+	FUCK::EndDisabled();
+
+	if (raceFilterActive) {
+		FUCK::Spacing();
+		FUCK::TextWrapped("%s", "$UNISEXY_RaceFilterActive"_T);
+	}
+
+	FUCK::Spacing();
 	changed |= FUCK::Checkbox("$UNISEXY_VerboseLogging"_T, &_values.verboseLogging);
 	if (FUCK::Button("$UNISEXY_Reset"_T)) {
+		// Preserve INI-only [RaceFilter] Races so resetting UI toggles does not wipe it.
+		auto savedRaces = std::move(_values.raceFilterRaces);
 		_values = _defaults;
+		_values.raceFilterRaces = std::move(savedRaces);
 		changed = true;
 	}
 
 	if (changed) {
+		SyncAtomics();
 		_dirty = true;
 		SKSE::GetTaskInterface()->AddTask([values = _values] {
 			Unisexy::GetSingleton()->ApplySettings(values);
 		});
 	}
+}
+
+std::vector<std::string> Settings::GetRaceFilterRaces() const
+{
+	std::vector<std::string> result;
+	const auto& raw = _values.raceFilterRaces;
+	std::size_t start = 0;
+	while (start <= raw.size()) {
+		const auto comma = raw.find(',', start);
+		const auto end = (comma == std::string::npos) ? raw.size() : comma;
+		std::size_t first = start;
+		while (first < end && std::isspace(static_cast<unsigned char>(raw[first]))) {
+			++first;
+		}
+		std::size_t last = end;
+		while (last > first && std::isspace(static_cast<unsigned char>(raw[last - 1]))) {
+			--last;
+		}
+		if (last > first) {
+			result.emplace_back(raw.substr(first, last - first));
+		}
+		if (comma == std::string::npos) {
+			break;
+		}
+		start = comma + 1;
+	}
+	return result;
 }
 
 std::string Settings::GetHeadPartTypeName(HeadPartType a_type)
